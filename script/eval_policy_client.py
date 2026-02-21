@@ -45,6 +45,11 @@ from typing import Any
 current_file_path = os.path.abspath(__file__)
 parent_directory = os.path.dirname(current_file_path)
 
+
+def _ts():
+    return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+
 import numpy as np
 import json
 from typing import Any
@@ -131,10 +136,12 @@ def get_embodiment_config(robot_file):
     return embodiment_args
 
 class ModelClient:
-    def __init__(self, host='localhost', port=9999, timeout=30):
+    def __init__(self, host='localhost', port=9999, timeout=30, pi0_step=32):
         self.host = host
         self.port = port
         self.timeout = timeout
+        self.pi0_step = pi0_step
+        self.observation_window = None  # 兼容 pi05 eval 的检查
         self.sock = None
         self._connect()
 
@@ -204,8 +211,29 @@ class ModelClient:
         return json_to_numpy(b''.join(chunks).decode('utf-8'))
 
     def call(self, func_name=None, obs=None):
+        if os.environ.get("PI0_VERBOSE") == "1":
+            print(f"[{_ts()}] [Client] -> {func_name}")
         response = self._send_recv({"cmd": func_name, "obs": obs})
+        if os.environ.get("PI0_VERBOSE") == "1":
+            print(f"[{_ts()}] [Client] <- {func_name} 返回")
         return response['res']
+
+    # 兼容 pi05 deploy_policy 的接口（直接调用 model.xxx 而非 model.call）
+    def update_observation_window(self, img_arr, state):
+        result = self.call('update_observation_window', obs={'img_arr': img_arr, 'state': state})
+        self.observation_window = True  # 标记已更新，与直接模式行为一致
+        return result
+
+    def get_action(self):
+        actions = self.call('get_action')
+        return actions[:self.pi0_step] if hasattr(actions, '__getitem__') else actions
+
+    def set_language(self, instruction):
+        return self.call('set_language', obs=instruction)
+
+    def reset_obsrvationwindows(self):
+        self.observation_window = None
+        return self.call('reset_model')
 
     def close(self):
         """Close the connection"""
@@ -240,7 +268,9 @@ def main(usr_args):
 
     policy_conda_env = usr_args.get("policy_conda_env", None)
 
-    get_model = eval_function_decorator(policy_name, "get_model", conda_env=policy_conda_env)
+    # 远程模式（有 port）不导入 policy 的 get_model，避免 openpi 等依赖
+    if not port:
+        get_model = eval_function_decorator(policy_name, "get_model", conda_env=policy_conda_env)
 
     with open(f"./task_config/{task_config}.yml", "r", encoding="utf-8") as f:
         args = yaml.load(f.read(), Loader=yaml.FullLoader)
@@ -248,6 +278,7 @@ def main(usr_args):
     args['task_name'] = task_name
     args["task_config"] = task_config
     args["ckpt_setting"] = ckpt_setting
+    args["expert_check"] = usr_args.get("expert_check", True)
 
     embodiment_type = args.get("embodiment")
     embodiment_config_path = os.path.join(CONFIGS_PATH, "_embodiment_config.yml")
@@ -322,15 +353,28 @@ def main(usr_args):
     usr_args["left_arm_dim"] = len(args["left_embodiment_config"]["arm_joints_name"][0])
     usr_args["right_arm_dim"] = len(args["right_embodiment_config"]["arm_joints_name"][1])
 
-    seed = usr_args["seed"]
+    seed = usr_args.get("seed") or 0
 
     st_seed = 100000 * (1 + seed)
     suc_nums = []
     test_num = 100
     topk = 1
 
-    # model = get_model(usr_args)
-    model = ModelClient(port=port)
+    # 远程模式：ModelClient 连接推理服务，使用轻量级 eval 避免导入 policy.pi05（openpi 等）
+    model = ModelClient(
+        port=port,
+        pi0_step=usr_args.get('pi0_step', 32),
+        timeout=usr_args.get('model_timeout', 60),
+    )
+    if policy_name == 'pi05':
+        import importlib.util
+        _client_eval_path = os.path.join(parent_directory, "pi05_client_eval.py")
+        _spec = importlib.util.spec_from_file_location("pi05_client_eval", _client_eval_path)
+        _mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        eval_func = _mod.eval
+    else:
+        eval_func = eval_function_decorator(policy_name, "eval", conda_env=policy_conda_env)
     st_seed, suc_num = eval_policy(task_name,
                                    TASK_ENV,
                                    args,
@@ -339,7 +383,8 @@ def main(usr_args):
                                    test_num=test_num,
                                    video_size=video_size,
                                    instruction_type=instruction_type,
-                                   policy_conda_env=policy_conda_env)
+                                   policy_conda_env=policy_conda_env,
+                                   eval_func=eval_func)
     suc_nums.append(suc_num)
 
     topk_success_rate = sorted(suc_nums, reverse=True)[:topk]
@@ -363,11 +408,12 @@ def eval_policy(task_name,
                 test_num=100,
                 video_size=None,
                 instruction_type=None,
-                policy_conda_env=None):
+                policy_conda_env=None,
+                eval_func=None):
     print(f"\033[34mTask Name: {args['task_name']}\033[0m")
     print(f"\033[34mPolicy Name: {args['policy_name']}\033[0m")
 
-    expert_check = True
+    expert_check = args.get("expert_check", True)
     TASK_ENV.suc = 0
     TASK_ENV.test_num = 0
 
@@ -376,7 +422,8 @@ def eval_policy(task_name,
     suc_test_seed_list = []
 
     policy_name = args["policy_name"]
-    eval_func = eval_function_decorator(policy_name, "eval", conda_env=policy_conda_env)
+    if eval_func is None:
+        eval_func = eval_function_decorator(policy_name, "eval", conda_env=policy_conda_env)
 
     now_seed = st_seed
     task_total_reward = 0
@@ -411,6 +458,9 @@ def eval_policy(task_name,
                 args["render_freq"] = render_freq
                 print("error occurs !")
                 continue
+        else:
+            # 跳过 expert 演示，使用固定 instruction 供 policy eval 调试（与 play_once 返回格式一致：info 为 dict）
+            episode_info = {"info": {}}
 
         if (not expert_check) or (TASK_ENV.plan_success and TASK_ENV.check_success()):
             succ_seed += 1
@@ -422,7 +472,10 @@ def eval_policy(task_name,
 
         args["render_freq"] = render_freq
 
+        print(f"[{_ts()}] [Client] episode {now_id} 开始, seed={now_seed}")
+        print(f"[{_ts()}] [Client] setup_demo 开始")
         TASK_ENV.setup_demo(now_ep_num=now_id, seed=now_seed, is_test=True, **args)
+        print(f"[{_ts()}] [Client] setup_demo 完成")
         episode_info_list = [episode_info["info"]]
         results = generate_episode_descriptions(args["task_name"], episode_info_list, test_num)
         instruction = np.random.choice(results[0][instruction_type])
@@ -458,22 +511,30 @@ def eval_policy(task_name,
             TASK_ENV._set_eval_video_ffmpeg(ffmpeg)
 
         succ = False
-        model.call(func_name='reset_model')
+        print(f"[{_ts()}] [Client] 发送 reset_model")
+        model.reset_obsrvationwindows()  # 同时重置客户端和服务器端状态
+        print(f"[{_ts()}] [Client] reset_model 返回")
+        print(f"[{_ts()}] [Client] 进入 policy 循环, step_lim={TASK_ENV.step_lim}")
         while TASK_ENV.take_action_cnt < TASK_ENV.step_lim:
+            print(f"[{_ts()}] [Client] step {TASK_ENV.take_action_cnt}: get_obs 开始")
             observation = TASK_ENV.get_obs()
+            print(f"[{_ts()}] [Client] step {TASK_ENV.take_action_cnt}: get_obs 完成")
+            print(f"[{_ts()}] [Client] step {TASK_ENV.take_action_cnt}: eval_func 开始")
             eval_func(TASK_ENV, model, observation)
+            print(f"[{_ts()}] [Client] step {TASK_ENV.take_action_cnt}: eval_func 完成")
             if TASK_ENV.eval_success:
                 succ = True
                 break
+        print(f"[{_ts()}] [Client] 循环结束, succ={succ}")
         # task_total_reward += TASK_ENV.episode_score
         if TASK_ENV.eval_video_path is not None:
             TASK_ENV._del_eval_video_ffmpeg()
 
         if succ:
             TASK_ENV.suc += 1
-            print("\033[92mSuccess!\033[0m")
+            print(f"[{_ts()}] \033[92mSuccess!\033[0m")
         else:
-            print("\033[91mFail!\033[0m")
+            print(f"[{_ts()}] \033[91mFail!\033[0m")
 
         now_id += 1
         TASK_ENV.close_env(clear_cache=((succ_seed + 1) % clear_cache_freq == 0))
@@ -484,7 +545,7 @@ def eval_policy(task_name,
         TASK_ENV.test_num += 1
 
         print(
-            f"\033[93m{task_name}\033[0m | \033[94m{args['policy_name']}\033[0m | \033[92m{args['task_config']}\033[0m | \033[91m{args['ckpt_setting']}\033[0m\n"
+            f"[{_ts()}] \033[93m{task_name}\033[0m | \033[94m{args['policy_name']}\033[0m | \033[92m{args['task_config']}\033[0m | \033[91m{args['ckpt_setting']}\033[0m\n"
             f"Success rate: \033[96m{TASK_ENV.suc}/{TASK_ENV.test_num}\033[0m => \033[95m{round(TASK_ENV.suc/TASK_ENV.test_num*100, 1)}%\033[0m, current seed: \033[90m{now_seed}\033[0m\n"
         )
         # TASK_ENV._take_picture()

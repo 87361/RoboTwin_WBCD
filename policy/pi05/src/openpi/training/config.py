@@ -557,7 +557,8 @@ _CONFIGS = [
         name="pi05_aloha_full_base",
         model=pi0_config.Pi0Config(pi05=True),
         data=LeRobotAlohaDataConfig(
-            repo_id="your_repo_id",
+            repo_id="packing-wbcd_0_0-5",
+            adapt_to_pi=False,  # RoboTwin uses ARX-X5, not ALOHA
             repack_transforms=_transforms.Group(inputs=[
                 _transforms.RepackTransform({
                     "images": {
@@ -576,8 +577,64 @@ _CONFIGS = [
         ),
         weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
         num_train_steps=20_000,
-        batch_size=64,
+        batch_size=16,  # 2 GPU FSDP 时 64 会 OOM，改为 16；单卡可用 --batch-size=64
         fsdp_devices=1,  # refer line 359
+    ),
+    # pi05_base by full, 300条正式数据 train-270
+    TrainConfig(
+        name="pi05_aloha_full_wbcd_main",
+        model=pi0_config.Pi0Config(pi05=True),
+        data=LeRobotAlohaDataConfig(
+            repo_id="packing-wbcd_main-train-270",
+            adapt_to_pi=False,
+            repack_transforms=_transforms.Group(inputs=[
+                _transforms.RepackTransform({
+                    "images": {
+                        "cam_high": "observation.images.cam_high",
+                        "cam_left_wrist": "observation.images.cam_left_wrist",
+                        "cam_right_wrist": "observation.images.cam_right_wrist",
+                    },
+                    "state": "observation.state",
+                    "actions": "action",
+                    "prompt": "prompt",
+                })
+            ]),
+            base_config=DataConfig(
+                prompt_from_task=True,
+            ),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        num_train_steps=20_000,
+        batch_size=16,
+        fsdp_devices=1,
+    ),
+    # pi05_base debug 数据 (6条，用于流程测试)
+    TrainConfig(
+        name="pi05_aloha_full_wbcd_debug",
+        model=pi0_config.Pi0Config(pi05=True),
+        data=LeRobotAlohaDataConfig(
+            repo_id="packing-wbcd_debug-6",
+            adapt_to_pi=False,
+            repack_transforms=_transforms.Group(inputs=[
+                _transforms.RepackTransform({
+                    "images": {
+                        "cam_high": "observation.images.cam_high",
+                        "cam_left_wrist": "observation.images.cam_left_wrist",
+                        "cam_right_wrist": "observation.images.cam_right_wrist",
+                    },
+                    "state": "observation.state",
+                    "actions": "action",
+                    "prompt": "prompt",
+                })
+            ]),
+            base_config=DataConfig(
+                prompt_from_task=True,
+            ),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        num_train_steps=20_000,
+        batch_size=16,
+        fsdp_devices=1,
     ),
     # pi0_base by lora
     TrainConfig(
@@ -599,7 +656,6 @@ _CONFIGS = [
                 })
             ]),
             base_config=DataConfig(
-                local_files_only=True,  # Set to True for local-only datasets.
                 prompt_from_task=True,  # Set to True for prompt by task_name
             ),
         ),
@@ -630,7 +686,6 @@ _CONFIGS = [
                 })
             ]),
             base_config=DataConfig(
-                local_files_only=True,  # Set to True for local-only datasets.
                 prompt_from_task=True,
             ),
         ),
@@ -638,9 +693,113 @@ _CONFIGS = [
             paligemma_variant="gemma_2b_lora",
         ).get_freeze_filter(),
         batch_size=32,
-        weight_loader=weight_loaders.CheckpointWeightLoader("s3://openpi-assets/checkpoints/pi0_fast_base/params"),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi0_fast_base/params"),
         num_train_steps=30000,
         fsdp_devices=2,  # refer line 359
+    ),
+    # pi0_fast_base main 数据 (270条 train，GPU 1-4，复用 pi05 归一化)
+    TrainConfig(
+        name="pi0_fast_aloha_robotwin_lora_wbcd_main",
+        model=pi0_fast.Pi0FASTConfig(paligemma_variant="gemma_2b_lora"),
+        data=LeRobotAlohaDataConfig(
+            repo_id="packing-wbcd_main-train-270",
+            assets=AssetsConfig(
+                assets_dir="assets/pi05_aloha_full_wbcd_main",
+                asset_id="packing-wbcd_main-train-270",
+            ),
+            adapt_to_pi=False,
+            repack_transforms=_transforms.Group(inputs=[
+                _transforms.RepackTransform({
+                    "images": {
+                        "cam_high": "observation.images.cam_high",
+                        "cam_left_wrist": "observation.images.cam_left_wrist",
+                        "cam_right_wrist": "observation.images.cam_right_wrist",
+                    },
+                    "state": "observation.state",
+                    "actions": "action",
+                    "prompt": "prompt",
+                })
+            ]),
+            base_config=DataConfig(
+                prompt_from_task=True,
+            ),
+        ),
+        freeze_filter=pi0_fast.Pi0FASTConfig(
+            paligemma_variant="gemma_2b_lora",
+        ).get_freeze_filter(),
+        batch_size=32,
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi0_fast_base/params"),
+        num_train_steps=30000,
+        fsdp_devices=4,
+    ),
+    # pi0_fast_base debug 数据 (6条，用于流程测试，暂用主数据集归一化)
+    TrainConfig(
+        name="pi0_fast_aloha_robotwin_lora_wbcd_debug",
+        model=pi0_fast.Pi0FASTConfig(paligemma_variant="gemma_2b_lora"),
+        data=LeRobotAlohaDataConfig(
+            repo_id="packing-wbcd_debug-6",
+            adapt_to_pi=False,
+            repack_transforms=_transforms.Group(inputs=[
+                _transforms.RepackTransform({
+                    "images": {
+                        "cam_high": "observation.images.cam_high",
+                        "cam_left_wrist": "observation.images.cam_left_wrist",
+                        "cam_right_wrist": "observation.images.cam_right_wrist",
+                    },
+                    "state": "observation.state",
+                    "actions": "action",
+                    "prompt": "prompt",
+                })
+            ]),
+            base_config=DataConfig(
+                prompt_from_task=True,
+            ),
+        ),
+        freeze_filter=pi0_fast.Pi0FASTConfig(
+            paligemma_variant="gemma_2b_lora",
+        ).get_freeze_filter(),
+        batch_size=8,
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi0_fast_base/params"),
+        num_train_steps=20,
+        fsdp_devices=2,
+    ),
+    # pi05 模型 wbcd_main 100条数据 (openpi 训练，部署用)
+    TrainConfig(
+        name="pi05_aloha_wbcd_main_100",
+        model=pi0_config.Pi0Config(
+            pi05=True,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ),
+        data=LeRobotAlohaDataConfig(
+            repo_id="packing-wbcd_main-train-100",
+            adapt_to_pi=False,
+            repack_transforms=_transforms.Group(inputs=[
+                _transforms.RepackTransform({
+                    "images": {
+                        "cam_high": "observation.images.cam_high",
+                        "cam_left_wrist": "observation.images.cam_left_wrist",
+                        "cam_right_wrist": "observation.images.cam_right_wrist",
+                    },
+                    "state": "observation.state",
+                    "actions": "action",
+                    "prompt": "prompt",
+                })
+            ]),
+            base_config=DataConfig(
+                prompt_from_task=True,
+            ),
+        ),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi05_base/params"),
+        freeze_filter=pi0_config.Pi0Config(
+            pi05=True,
+            paligemma_variant="gemma_2b_lora",
+            action_expert_variant="gemma_300m_lora",
+        ).get_freeze_filter(),
+        num_train_steps=20_000,
+        batch_size=16,
+        fsdp_devices=2,
+        ema_decay=None,
     ),
     # pi0_base by full
     TrainConfig(
@@ -662,7 +821,6 @@ _CONFIGS = [
                 })
             ]),
             base_config=DataConfig(
-                local_files_only=True,  # Set to True for local-only datasets.
                 prompt_from_task=True,  # Set to True for prompt by task_name
             ),
         ),
@@ -697,7 +855,7 @@ _CONFIGS = [
         ),
         freeze_filter=pi0_fast.Pi0FASTConfig().get_freeze_filter(),
         batch_size=32,
-        weight_loader=weight_loaders.CheckpointWeightLoader("s3://openpi-assets/checkpoints/pi0_fast_base/params"),
+        weight_loader=weight_loaders.CheckpointWeightLoader("gs://openpi-assets/checkpoints/pi0_fast_base/params"),
         num_train_steps=30000,
         fsdp_devices=1,  # refer line 359
     ),

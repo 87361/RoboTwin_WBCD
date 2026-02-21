@@ -1193,13 +1193,25 @@ class Base_Task(gym.Env):
                     Action(arm_tag, "close", target_gripper_pos=gripper_pos),
                 ]
 
-        pre_grasp_pose, grasp_pose = self.choose_grasp_pose(
+        ret = self.choose_grasp_pose(
             actor,
             arm_tag=arm_tag,
             pre_dis=pre_grasp_dis,
             target_dis=grasp_dis,
             contact_point_id=contact_point_id,
         )
+        if ret is None:
+            self.plan_success = False
+            raise RuntimeError(
+                "No valid grasp pose found (plan_success=False or choose_grasp_pose returned None)."
+            )
+        pre_grasp_pose, grasp_pose = ret
+        if pre_grasp_pose is None or grasp_pose is None:
+            self.plan_success = False
+            raise RuntimeError(
+                "No valid grasp pose found for actor. "
+                "Possible causes: plan_success=False, object in ungraspable position, or no contact points."
+            )
         if pre_grasp_pose == grasp_pose:
             return arm_tag, [
                 Action(arm_tag, "move", target_pose=pre_grasp_pose),

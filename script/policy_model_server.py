@@ -24,6 +24,10 @@ from typing import Any
 import base64
 
 
+def _ts():
+    return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+
 class NumpyEncoder(json.JSONEncoder):
     """JSON encoder extension for numpy types, includes reconstruction metadata"""
     def default(self, obj):
@@ -89,8 +93,9 @@ class ModelServer:
         self.server_socket.listen(5)
         self.running = True
 
-        print(f"🚀 Model server started on {self.host}:{self.port}")
-        print("🔄 Server is waiting for client connections...")
+        print(f"[{_ts()}] 🚀 Model server started on {self.host}:{self.port}")
+        print(f"[{_ts()}] [PI0] 此为 TCP socket 服务，非 HTTP。浏览器访问会显示空白，请用 eval_policy_client 连接。")
+        print(f"[{_ts()}] 🔄 Server is waiting for client connections...")
 
         self._accept_connections()
 
@@ -104,14 +109,14 @@ class ModelServer:
                 pass
         for t in self.client_threads:
             t.join(timeout=1)
-        print("🛑 Server has been stopped")
+        print(f"[{_ts()}] 🛑 Server has been stopped")
 
     def _accept_connections(self):
         """Accept and handle new client connections"""
         while self.running:
             try:
                 client_socket, addr = self.server_socket.accept()
-                print(f"✅ Client connected from {addr}")
+                print(f"[{_ts()}] ✅ Client connected from {addr}")
                 # Handle each client in a separate thread
                 t = threading.Thread(target=self._handle_client,
                                      args=(client_socket,), daemon=True)
@@ -121,7 +126,7 @@ class ModelServer:
                 continue
             except Exception as e:
                 if self.running:
-                    print(f"⚠️ Error accepting connection: {e}")
+                    print(f"[{_ts()}] ⚠️ Error accepting connection: {e}")
                 break
 
     def _handle_client(self, client_socket):
@@ -129,22 +134,43 @@ class ModelServer:
         with client_socket:
             while self.running:
                 try:
-                    # Read message length header (4 bytes, big-endian)
+                    cmd = None  # 用于异常时打印上下文
+                    # Read first 4 bytes - could be HTTP GET or our length header
                     len_bytes = client_socket.recv(4)
                     if not len_bytes:
-                        print("🔌 Client disconnected")
+                        print(f"[{_ts()}] 🔌 Client disconnected")
+                        break
+                    # HTTP 健康检查：浏览器 GET 请求前 4 字节为 "GET "
+                    if len_bytes == b'GET ':
+                        rest = b""
+                        while b'\r\n\r\n' not in rest:
+                            chunk = client_socket.recv(4096)
+                            if not chunk:
+                                break
+                            rest += chunk
+                        http_resp = (
+                            b"HTTP/1.1 200 OK\r\n"
+                            b"Content-Type: application/json\r\n"
+                            b"Connection: close\r\n\r\n"
+                            b'{"status":"ok","service":"pi0"}'
+                        )
+                        client_socket.sendall(http_resp)
+                        print(f"[{_ts()}] [PI0] HTTP 健康检查请求已响应")
                         break
                     msg_length = int.from_bytes(len_bytes, 'big')
 
                     # Read the full message based on length
                     chunks = []
                     remaining = msg_length
+                    received = 0
                     while remaining > 0:
                         chunk = client_socket.recv(min(remaining, 4096))
                         if not chunk:
+                            print(f"[{_ts()}] [PI0] Incomplete data: 已收 {received}/{msg_length} bytes, 连接可能已断开")
                             raise ConnectionError("Incomplete data received")
                         chunks.append(chunk)
                         remaining -= len(chunk)
+                        received += len(chunk)
                     raw_msg = b''.join(chunks).decode('utf-8')
 
                     # Deserialize JSON to Python, reconstruct any numpy arrays
@@ -154,13 +180,25 @@ class ModelServer:
                     cmd = data.get("cmd")
                     obs = data.get("obs")  # None if not provided
 
+                    obs_size = len(raw_msg) if obs is not None else 0
+                    print(f"[{_ts()}] [PI0] 收到请求: cmd={cmd}, obs_size={obs_size} bytes")
+
                     # Find corresponding model method
                     method = getattr(self.model, cmd, None)
                     if not callable(method):
                         raise AttributeError(f"No model method named '{cmd}'")
 
                     # Call method with or without obs
-                    result = method(obs) if obs is not None else method()
+                    print(f"[{_ts()}] [PI0] 开始推理: {cmd}")
+                    t0 = time.time()
+                    # 支持 pi05: obs 为 dict 时用 **obs 传参（如 update_observation_window(img_arr, state)）
+                    if obs is not None:
+                        result = method(**obs) if isinstance(obs, dict) else method(obs)
+                    else:
+                        result = method()
+                    elapsed = time.time() - t0
+                    res_info = f"shape={getattr(result, 'shape', None)}" if hasattr(result, 'shape') else f"len={len(result)}" if hasattr(result, '__len__') and not isinstance(result, str) else "ok"
+                    print(f"[{_ts()}] [PI0] 推理完成: {cmd}, 耗时 {elapsed:.2f}s, 返回 {res_info}")
                     response = {"res": result}
 
                     # Serialize response and send back with length header
@@ -169,11 +207,12 @@ class ModelServer:
                     client_socket.sendall(resp_bytes)
 
                 except (ConnectionResetError, BrokenPipeError):
-                    print("🔌 Client connection lost")
+                    print(f"[{_ts()}] 🔌 Client connection lost")
                     break
                 except Exception as e:
                     err = f"Error handling request: {e}"
-                    print(f"⚠️ {err}")
+                    print(f"[{_ts()}] [PI0] 请求失败: cmd={cmd or '?'}")
+                    print(f"[{_ts()}] ⚠️ {err}")
                     tb = traceback.format_exc()
                     error_resp = numpy_to_json({"error": err, "traceback": tb}).encode('utf-8')
                     client_socket.sendall(len(error_resp).to_bytes(4, 'big'))
@@ -235,7 +274,7 @@ def main(usr_args):
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        print("\n🛑 Shutting down server...")
+        print(f"\n[{_ts()}] 🛑 Shutting down server...")
         server.stop()
         thread.join()
 

@@ -1,13 +1,15 @@
 # Basic experiment configuration (keep unchanged)
-policy_name: null
-task_name: null
-task_config: null
-ckpt_setting: null
+policy_name: pi05
+task_name: packing
+task_config: wbcd_main_val
+ckpt_setting: test
 seed: null
 instruction_type: unseen
 
-# Add Parameters You Need
-train_config_name: null
-model_name: null
-checkpoint_id: 30000
+# Add Parameters You Need (可通过 --overrides --key value 覆盖)
+train_config_name: pi05_aloha_wbcd_main_100
+model_name: pi05_wbcd_main_100_lora
+checkpoint_id: 4000
 pi0_step: 50
+expert_check: true  # 自动跳过不可完成的场景，保证评估公平性（可能需要多次尝试才能找到可行 seed）
+model_timeout: 60

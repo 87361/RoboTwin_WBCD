@@ -21,7 +21,12 @@ policy/weights/*
 envs/curobo/*
 
 .vscode
+.cursor/*
 /config.json
 
 /*.json*
 /*.txt
+
+policy/pi05/scripts/processed_data/
+logs/*
+doc/*

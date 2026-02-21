@@ -104,7 +104,9 @@ def main(task_name=None, task_config=None):
 
 
 def run(TASK_ENV, args):
-    epid, suc_num, fail_num, seed_list = 0, 0, 0, []
+    # 支持 seed_offset 参数，用于多 GPU 并行采集时避免重复
+    seed_offset = args.get("seed_offset", 0)
+    epid, suc_num, fail_num, seed_list = seed_offset, 0, 0, []
 
     print(f"Task Name: \033[34m{args['task_name']}\033[0m")
 

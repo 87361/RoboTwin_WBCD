@@ -81,7 +81,11 @@ def pkl_files_to_hdf5_and_video(pkl_files, hdf5_path, video_path):
         pkl_file = load_pkl_file(pkl_file_path)
         append_data_to_structure(data_list, pkl_file)
 
-    images_to_video(np.array(data_list["observation"]["third_view_camera"]["rgb"]), out_path=video_path)
+    # third_view_rgb 保存在顶层，不在 observation 下
+    if "third_view_rgb" in data_list:
+        images_to_video(np.array(data_list["third_view_rgb"]), out_path=video_path)
+    elif "observation" in data_list and "third_view_camera" in data_list.get("observation", {}):
+        images_to_video(np.array(data_list["observation"]["third_view_camera"]["rgb"]), out_path=video_path)
 
     with h5py.File(hdf5_path, "w") as f:
         create_hdf5_from_dict(f, data_list)
